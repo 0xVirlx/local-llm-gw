@@ -1,0 +1,32 @@
+[package]
+name = "local-llm-gw"
+version = "0.1.0"
+edition = "2024"
+description = "Minimal local LLM gateway with live llama-swap autodiscovery, SSE streaming, and Prometheus metrics"
+license = "MIT"
+repository = "https://github.com/0xVirlx/local-llm-gw"
+readme = "README.md"
+keywords = ["llm", "gateway", "proxy", "openai", "llama-swap"]
+categories = ["network-programming", "web-programming::http-server"]
+
+[dependencies]
+axum = "0.8"
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+futures-util = "0.3"
+http = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

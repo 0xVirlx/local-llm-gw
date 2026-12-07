@@ -1,0 +1,19 @@
+services:
+  local-llm-gw:
+    # Build locally from this checkout, or use the prebuilt image instead:
+    # image: ghcr.io/0xvirlx/local-llm-gw:latest
+    build: .
+    container_name: local-llm-gw
+    restart: unless-stopped
+    ports:
+      - "8318:8318"
+    volumes:
+      - ./config.toml:/etc/local-llm-gw/config.toml:ro
+    env_file:
+      - path: .env
+        required: false
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8318/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

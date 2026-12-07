@@ -1,0 +1,94 @@
+# local-llm-gw — example configuration
+#
+# Every key below is optional except for at least one [[backends]] entry.
+# Validate without restarting:  local-llm-gw --config config.toml --check
+# Hot-reload without downtime: kill -HUP <pid>  (or POST /admin/reload)
+
+# Address the gateway listens on. Default: 127.0.0.1:8318
+listen = "0.0.0.0:8318"
+
+# How often (seconds) backends are re-probed for /v1/models. Minimum 5. Default: 30
+discovery_interval_secs = 30
+
+# Interval (seconds) for `: keep-alive` SSE comments while waiting on a slow
+# first token (cold model load). Set to 0 to disable. Default: 15
+stream_keepalive_secs = 15
+
+# Upstream request timeout in seconds. Default: 1800
+request_timeout_secs = 1800
+
+# Inject `stream_options.include_usage = true` into streaming
+# /v1/chat/completions requests when the client did not set it, so token
+# usage can be accounted for. Default: true
+inject_stream_usage = true
+
+# Client API keys. Empty list = no authentication required.
+# Accepted as `Authorization: Bearer <key>` or `x-api-key: <key>`.
+api_keys = []
+
+# ---------------------------------------------------------------------------
+# Optional: push one structured JSON log line per request to Loki.
+# Commented out by default; omit the whole block to disable.
+# ---------------------------------------------------------------------------
+# [loki]
+# url = "http://127.0.0.1:3100/loki/api/v1/push"
+# job = "local-llm-gw"
+
+# ---------------------------------------------------------------------------
+# Backends
+#
+# Any OpenAI-compatible server works: llama-swap, llama.cpp server, Ollama,
+# vLLM, LM Studio, or a hosted API. The gateway discovers models from
+# `<base_url>/models` and exposes them as `<backend name>/<model id>`.
+# ---------------------------------------------------------------------------
+
+# Local llama-swap (or llama.cpp server) — models are autodiscovered.
+[[backends]]
+name = "local-llama"
+base_url = "http://127.0.0.1:8080/v1"
+# Set to false to keep the entry configured but skip probing and routing.
+enabled = true
+# Send the bare model id upstream instead of the `<backend>/<id>` form.
+strip_prefix = true
+discovery_timeout_secs = 5
+# Optional static API key for the upstream. Prefer `api_key_env` for secrets.
+# api_key = "local-dev"
+# Optional extra headers sent with every upstream request.
+# [backends.extra_headers]
+# X-Custom-Header = "value"
+
+# Per-model metadata overrides. Keys may be the upstream id or the
+# namespaced `<backend>/<id>`. Values here win over discovered metadata.
+[backends.model_overrides."llama-3.3-70b-instruct"]
+display_name = "Llama 3.3 70B Instruct"
+context_length = 131072
+max_completion_tokens = 8192
+input_modalities = ["text"]
+reasoning = false
+
+[backends.model_overrides."qwen-2.5-coder"]
+display_name = "Qwen 2.5 Coder"
+context_length = 32768
+max_completion_tokens = 4096
+input_modalities = ["text"]
+# Reasoning model: expose thinking levels to clients that understand them.
+reasoning = true
+reasoning_efforts = ["low", "medium", "high"]
+
+# Local Ollama — same gateway, different port.
+[[backends]]
+name = "local-ollama"
+base_url = "http://127.0.0.1:11434/v1"
+enabled = true
+strip_prefix = true
+discovery_timeout_secs = 5
+
+# Optional remote OpenAI-compatible provider. The API key is read from the
+# environment at request time, so no secret needs to live in this file.
+# [[backends]]
+# name = "remote-api"
+# base_url = "https://api.example.com/v1"
+# api_key_env = "UPSTREAM_API_KEY"
+# enabled = true
+# strip_prefix = true
+# discovery_timeout_secs = 8
