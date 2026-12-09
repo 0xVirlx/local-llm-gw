@@ -1,7 +1,7 @@
 use crate::config::{BackendConfig, Config};
 use crate::discovery::{CatalogSnapshot, refresh_catalog};
 use crate::loki::{LokiShipper, UsageEvent};
-use crate::metrics::{Metrics, TokenUsage};
+use crate::metrics::{Metrics, RequestRecord, TokenUsage, generation_tokens_per_sec};
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
@@ -22,6 +22,8 @@ use tracing::{error, info, warn};
 pub struct AppState {
     pub config_path: PathBuf,
     pub config: RwLock<Config>,
+    /// Serializes config writes so two saves cannot interleave.
+    pub config_write_lock: tokio::sync::Mutex<()>,
     pub catalog: RwLock<CatalogSnapshot>,
     pub client: Client,
     pub metrics: Metrics,
@@ -42,11 +44,13 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/v1/embeddings", post(proxy_embeddings))
         .route("/v1/responses", post(proxy_responses))
         .route("/v1/messages", post(proxy_messages))
+        .merge(crate::admin::admin_routes())
+        .merge(crate::ui::ui_routes())
         .with_state(state)
 }
 
 #[allow(clippy::result_large_err)]
-fn check_auth(cfg: &Config, headers: &HeaderMap) -> Result<(), Response> {
+pub(crate) fn check_auth(cfg: &Config, headers: &HeaderMap) -> Result<(), Response> {
     if cfg.api_keys.is_empty() {
         return Ok(());
     }
@@ -66,7 +70,7 @@ fn check_auth(cfg: &Config, headers: &HeaderMap) -> Result<(), Response> {
     }
 }
 
-fn json_error(status: StatusCode, code: &str, msg: &str) -> Response {
+pub(crate) fn json_error(status: StatusCode, code: &str, msg: &str) -> Response {
     (
         status,
         Json(json!({
@@ -446,15 +450,19 @@ async fn proxy_json_endpoint(
         Ok(r) => r,
         Err(e) => {
             let dur = start.elapsed().as_secs_f64();
-            state.metrics.record_request(
-                &backend.name,
-                &requested_model,
-                502,
-                &harness,
-                dur,
-                None,
-                TokenUsage::default(),
-            );
+            state.metrics.record_request_event(RequestRecord {
+                backend: &backend.name,
+                model: &requested_model,
+                upstream_model: &upstream_model,
+                path: path_suffix,
+                status: 502,
+                stream: wants_stream,
+                duration_secs: dur,
+                ttft_secs: None,
+                usage: TokenUsage::default(),
+                harness: &harness,
+                machine_id: &machine_id,
+            });
             state.loki.read().await.emit(UsageEvent {
                 backend: backend.name.clone(),
                 model: requested_model.clone(),
@@ -574,21 +582,21 @@ async fn proxy_json_endpoint(
 
         let dur = start.elapsed().as_secs_f64();
         let gen_dur = ttft.map(|t| (dur - t).max(0.0)).unwrap_or(dur);
-        let tps = if usage.completion > 0 && gen_dur > 0.001 {
-            Some((usage.completion as f64 / gen_dur * 100.0).round() / 100.0)
-        } else {
-            None
-        };
+        let tps = generation_tokens_per_sec(usage.completion, gen_dur);
 
-        state_clone.metrics.record_request(
-            &backend_name,
-            &model_label,
-            status.as_u16(),
-            &harness,
-            dur,
-            ttft,
+        state_clone.metrics.record_request_event(RequestRecord {
+            backend: &backend_name,
+            model: &model_label,
+            upstream_model: &upstream_model,
+            path: &path_owned,
+            status: status.as_u16(),
+            stream: is_sse,
+            duration_secs: dur,
+            ttft_secs: ttft,
             usage,
-        );
+            harness: &harness,
+            machine_id: &machine_id,
+        });
 
         state_clone.loki.read().await.emit(UsageEvent {
             backend: backend_name,

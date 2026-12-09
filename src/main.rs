@@ -1,8 +1,10 @@
+mod admin;
 mod config;
 mod discovery;
 mod loki;
 mod metrics;
 mod proxy;
+mod ui;
 
 use clap::Parser;
 use config::Config;
@@ -78,6 +80,7 @@ async fn main() {
     let state = Arc::new(AppState {
         config_path: cli.config.clone(),
         config: RwLock::new(cfg),
+        config_write_lock: tokio::sync::Mutex::new(()),
         catalog: RwLock::new(initial_catalog),
         client,
         metrics: Metrics::default(),

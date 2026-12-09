@@ -1,0 +1,16 @@
+# Prometheus scrape config for local-llm-gw.
+# Used by deploy/observability/docker-compose.observability.yml.
+
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: local-llm-gw
+    static_configs:
+      # `local-llm-gw` resolves on the shared Docker network when the gateway
+      # runs via docker-compose.yml in the same project.
+      # Running the gateway outside Docker instead? Use one of:
+      #   - host.docker.internal:8318   (Docker Desktop, macOS/Windows)
+      #   - 127.0.0.1:8318              (Linux with host networking, or add
+      #                                 extra_hosts: ["host.docker.internal:host-gateway"])
+      - targets: ["local-llm-gw:8318"]

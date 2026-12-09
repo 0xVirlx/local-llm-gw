@@ -1,0 +1,14 @@
+# Auto-provision dashboards from the mounted dashboard JSON files.
+apiVersion: 1
+
+providers:
+  - name: local-llm-gw
+    orgId: 1
+    folder: Local LLM Gateway
+    folderUid: local-llm-gw
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards

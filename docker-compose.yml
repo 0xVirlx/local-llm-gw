@@ -8,6 +8,7 @@ services:
     ports:
       - "8318:8318"
     volumes:
+      # Mount :rw instead of :ro if you want to add/edit/remove providers from the Web UI
       - ./config.toml:/etc/local-llm-gw/config.toml:ro
     env_file:
       - path: .env

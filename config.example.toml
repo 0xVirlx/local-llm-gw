@@ -3,6 +3,10 @@
 # Every key below is optional except for at least one [[backends]] entry.
 # Validate without restarting:  local-llm-gw --config config.toml --check
 # Hot-reload without downtime: kill -HUP <pid>  (or POST /admin/reload)
+#
+# Backends and Loki settings can also be managed live from the built-in Web UI
+# at http://127.0.0.1:8318/ — edits are persisted back to this file when it is
+# writable (drop the :ro mount in Docker, or chmod +w).
 
 # Address the gateway listens on. Default: 127.0.0.1:8318
 listen = "0.0.0.0:8318"

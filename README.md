@@ -5,8 +5,10 @@ A fast, single-binary LLM gateway in Rust for local inference servers — built 
 
 Point it at any number of OpenAI-compatible upstreams (llama-swap, llama.cpp server, Ollama, vLLM,
 LM Studio, or a hosted API). It probes each one for `/v1/models`, namespaces the results as
-`<backend>/<model>`, and proxies requests to the right place. Everything else — streaming, token
-accounting, authentication, metrics — passes through untouched.
+`<backend>/<model>`, and proxies requests to the right place. A built-in web console manages
+providers and shows live telemetry, and everything it measures is exported as Prometheus metrics and
+optionally pushed to Loki. Everything else — streaming, token accounting, authentication — passes
+through untouched.
 
 ## Why another gateway
 
@@ -41,6 +43,14 @@ and a cold load can sit silent for minutes before the first token.
 - **Safe reload** — `--check` validates a config, `SIGHUP` or `POST /admin/reload` applies a new one.
   Invalid configs are rejected and the running config stays active.
 - **Optional auth** — Bearer token or `x-api-key`, checked per request; empty `api_keys` means open.
+- **Built-in Admin & Telemetry UI (`GET /`, `GET /ui`)** — single-binary embedded web console with
+  zero external CDN assets (works airgapped) and dark/light mode: live throughput/TTFT/token-mix
+  telemetry, adding/editing/toggling/probing/removing local providers (presets for llama-swap,
+  Ollama, vLLM, LM Studio) with atomic `config.toml` persistence, a model override inspector, and
+  live Loki configuration.
+- **Grafana & Prometheus ready** — one-click Grafana dashboard JSON export
+  (`GET /admin/grafana/dashboard.json`) plus a turnkey Prometheus + Grafana + Loki observability
+  overlay in [`deploy/observability/`](deploy/observability/).
 - **Prometheus metrics** — per-request counters, token totals, latency and TTFT summaries.
 - **Optional Loki push** — one asynchronous structured JSON log line per request, over a bounded
   channel, never blocking the request path.
@@ -58,11 +68,23 @@ and a cold load can sit silent for minutes before the first token.
 | `POST` | `/v1/messages` | Anthropic-style messages, proxied. |
 | `GET` | `/healthz` | `200` when at least one backend is up, `503` otherwise. Per-backend detail included. |
 | `GET` | `/metrics` | Prometheus text exposition. |
+| `GET` | `/` | Embedded web console (same page as `/ui`). |
+| `GET` | `/ui` | Embedded web console — self-contained HTML, no external assets. |
 | `POST` | `/admin/refresh` | Force an immediate discovery pass. |
+| `GET` | `/admin/auth-status` | `{ "auth_required": … }` — the only unauthenticated `/admin` route. |
+| `GET` | `/admin/state` | Everything the UI renders in one round trip: backends + health, models, config flags, Loki settings, telemetry snapshot (`?window=15m\|1h\|6h\|24h`). |
+| `POST` | `/admin/backends` | Add a backend; persisted atomically to `config.toml`. |
+| `PUT` | `/admin/backends/{name}` | Update a backend (URL, key, enabled, overrides…). |
+| `DELETE` | `/admin/backends/{name}` | Remove a backend from the live config and disk. |
+| `POST` | `/admin/backends/{name}/probe` | Re-discover and report live health. |
+| `PUT` | `/admin/backends/{name}/overrides/{*model_id}` | Set per-model metadata overrides. |
+| `DELETE` | `/admin/backends/{name}/overrides/{*model_id}` | Remove a model override. |
+| `PUT` | `/admin/loki` | Enable/disable and hot-swap the Loki push target. |
+| `GET` | `/admin/grafana/dashboard.json` | Downloadable Grafana dashboard over the `local_gw_*` metrics. |
 | `POST` | `/admin/reload` | Re-read the config file; rejects invalid configs. |
 
-`/healthz` and `/metrics` are always unauthenticated; every `/v1` and `/admin` route honours
-`api_keys`.
+`/healthz`, `/metrics`, `/admin/auth-status` and the UI pages are always unauthenticated; every
+other `/v1` and `/admin` route honours `api_keys`.
 
 Errors are JSON in the OpenAI shape:
 
@@ -72,6 +94,32 @@ Errors are JSON in the OpenAI shape:
 
 Codes: `invalid_api_key`, `invalid_json`, `missing_model`, `model_not_found`, `upstream_unreachable`,
 `invalid_config`, `serialize_error`, `response_build_error`.
+
+## Web UI & Provider Management
+
+Open `http://127.0.0.1:8318/` for the embedded console. It is one self-contained HTML document — no
+CDN scripts, styles, or fonts — so it works fully airgapped, with dark/light mode.
+
+- **Providers**: add, edit, toggle, probe, and remove backends. Presets cover llama-swap, Ollama,
+  vLLM, and LM Studio. Every mutation is validated and written back to `config.toml` atomically, then
+  the catalog refreshes immediately — no restart, no reload.
+- **Secrets**: backend API keys never leave the server. `GET /admin/state` reports `has_api_key`,
+  never the key itself. Prefer `api_key_env` so no secret lives in the config file.
+- **Models**: browse the discovered catalog and inspect/set per-model overrides
+  (display name, context length, reasoning levels) from the same UI.
+- **Loki**: enable or disable log shipping with a URL and job label; the shipper hot-swaps.
+
+The UI needs a **writable** `config.toml` to persist changes:
+
+```bash
+# Docker: mount read-write instead of read-only
+-v "$PWD/config.toml:/etc/local-llm-gw/config.toml:rw"
+```
+
+With `:ro` (the default in `docker-compose.yml`) the UI still shows everything, but mutations fail
+with `409 config_read_only`. When `api_keys` is non-empty, the UI asks for a key once
+(`GET /admin/auth-status` tells it whether to prompt) and sends it as `Authorization: Bearer` or
+`x-api-key` on every `/admin` call.
 
 ## Quick Start
 
@@ -225,6 +273,26 @@ Optional, never required:
 - `x-machine-id` — free-form machine identifier; carried into the Loki event.
 
 Both default to `unknown`.
+
+### Grafana, Prometheus & Loki Stack
+
+A turnkey observability bundle lives in [`deploy/observability/`](deploy/observability/):
+Prometheus (scraping `/metrics`), Loki (log ingestion), and Grafana (pre-provisioned datasources and
+the `local-llm-gw` dashboard). Run it alongside the gateway with one command:
+
+```bash
+docker compose -f docker-compose.yml -f deploy/observability/docker-compose.observability.yml up -d
+```
+
+Then open `http://127.0.0.1:3000` (anonymous Viewer access; admin login `admin` / `admin` unless you
+set `GRAFANA_ADMIN_PASSWORD`). The dashboard lands under the *Local LLM Gateway* folder, wired to the
+provisioned Prometheus datasource — nothing to configure. Prometheus UI: `http://127.0.0.1:9090`,
+Loki push endpoint: `http://127.0.0.1:3100/loki/api/v1/push` (inside the Docker network the gateway
+reaches it as `http://loki:3100/loki/api/v1/push` — set that from the UI or `[loki]` in
+`config.toml`).
+
+The same dashboard JSON is exportable at any time from a running gateway via
+`GET /admin/grafana/dashboard.json` for import into any other Grafana.
 
 ## Development
 
