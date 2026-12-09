@@ -10,6 +10,12 @@ providers and shows live telemetry, and everything it measures is exported as Pr
 optionally pushed to Loki. Everything else — streaming, token accounting, authentication — passes
 through untouched.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-ui-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-ui-light.png">
+  <img alt="local-llm-gw Web UI" src="docs/screenshot-ui-dark.png">
+</picture>
+
 ## Why another gateway
 
 Local inference setups have two annoying properties: models come and go as `llama-swap` loads them,
