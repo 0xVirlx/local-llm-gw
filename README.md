@@ -250,6 +250,10 @@ the live catalog without hand-editing `~/.pi/agent/models.json`:
 - When a gateway is unreachable the static `models.json` list is kept as fallback, and per-model
   exceptions (e.g. `compat: { thinkingFormat: "qwen-chat-template" }` for llama.cpp models that
   ignore `reasoning_effort`) are documented in the `OVERRIDES` map inside the file.
+- Output cap: a `max_completion_tokens` published by the gateway (via `model_overrides`) wins over
+  anything curated in `models.json`; models without an explicit cap get one derived from their
+  context window (1/8 of it, clamped to 4096–32768: 16384 for 128K, 32768 for 256K and 1M).
+  Gateway/derived values replace stale `maxTokens` entries instead of inheriting them forever.
 - Debug: `PI_GW_SYNC_DEBUG=1` logs to `/tmp/pi-gw-sync.log`.
 
 ## Observability

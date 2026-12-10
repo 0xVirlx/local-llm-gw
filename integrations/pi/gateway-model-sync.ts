@@ -18,8 +18,9 @@
 // - If a gateway is unreachable (3 s timeout) the static list from models.json is
 //   kept as fallback. A provider is never left without models.
 // - local-llm-gw publishes metadata in FLAT form (reasoning, reasoning_efforts,
-//   thinking.levels, capabilities.vision/reasoning, context_window): from there
-//   `reasoning` and `thinkingLevelMap` are derived automatically. The gateway is
+//   thinking.levels, capabilities.vision/reasoning, context_window,
+//   max_completion_tokens): from there `reasoning`, `thinkingLevelMap` and the
+//   output cap are derived automatically. The gateway is
 //   the source of truth for thinking; OVERRIDES/models.json only curate what the
 //   gateway does not publish.
 // - Debug: PI_GW_SYNC_DEBUG=1 writes a log to /tmp/pi-gw-sync.log
@@ -46,7 +47,7 @@ const GW_PROVIDER = "local-llm";
 
 // Floor for gateways that do not publish context metadata (some mirrors only
 // carry id/status). Models that do publish context_length/context_window win.
-const DEFAULTS = { contextWindow: 131072, maxTokens: 8192 };
+const DEFAULTS = { contextWindow: 131072, maxTokens: 16384 };
 
 // Per-model exceptions, keyed by model id as it appears in /v1/models.
 // `reasoning: true` declares thinking support even when the gateway does not
@@ -127,6 +128,9 @@ function readMeta(entry: any) {
     name: md.display_name || entry.display_name || entry.id,
     contextWindow:
       entry.context_window ?? md.context_window ?? entry.context_length ?? undefined,
+    maxCompletionTokens:
+      entry.max_completion_tokens ?? md.max_completion_tokens ??
+      entry.max_output_tokens ?? md.max_output_tokens ?? undefined,
     pricing: md.pricing ?? entry.pricing,
   };
 }
@@ -149,14 +153,26 @@ async function fetchModels(baseUrl: string, key: string): Promise<any[]> {
   return Array.isArray(body?.data) ? body.data : [];
 }
 
+// Output cap derived from the window size for models without an explicit
+// max_completion_tokens: 1/8 of the window, clamped to [4096, 32768]
+// (128K -> 16384; 256K and 1M -> 32768).
+function deriveMaxTokens(cw: number): number {
+  return Math.min(32768, Math.max(4096, Math.floor(cw / 8)));
+}
+
 function mapModel(entry: any, old?: any) {
   const m = readMeta(entry);
   const ov = OVERRIDES[entry.id] || {};
+  const cw = m.contextWindow ?? ov.contextWindow ?? DEFAULTS.contextWindow;
+  // The gateway wins: a published max_completion_tokens (or the value derived
+  // from the window) REPLACES a stale maxTokens curated in models.json (e.g. an
+  // obsolete 8192) instead of being inherited forever.
+  const maxTokens = m.maxCompletionTokens ?? ov.maxTokens ?? deriveMaxTokens(cw);
   const model: any = {
     id: entry.id,
     name: m.name,
-    contextWindow: m.contextWindow ?? ov.contextWindow ?? DEFAULTS.contextWindow,
-    maxTokens: ov.maxTokens ?? DEFAULTS.maxTokens,
+    contextWindow: cw,
+    maxTokens,
     // Pi only accepts "text" | "image"; image is added when the upstream
     // advertises it via capabilities.vision or input_modalities.
     input: m.vision ? ["text", "image"] : ["text"],
@@ -184,7 +200,8 @@ function mapModel(entry: any, old?: any) {
 
 // Auto-curation of the static file: when a gateway answers, converge the models
 // list in models.json with the live one. Curated per-id fields from the file
-// (contextWindow/maxTokens/cost) are kept for models that still exist, and
+// (contextWindow/cost) are kept for models that still exist (maxTokens is NOT
+// kept anymore: the gateway or the derived value wins), and
 // models whose backend prefix is absent from the live list are kept too (a dead
 // backend must not wipe its fallback entries). Atomic write (tmp + rename).
 // Returns true when it rewrote the file.
@@ -199,11 +216,15 @@ function syncToFile(cfg: any, providerName: string, live: any[]) {
     const m = readMeta(entry);
     const ov = OVERRIDES[entry.id] || {};
     const p = m.pricing;
+    const cw =
+      m.contextWindow ?? old?.contextWindow ?? ov.contextWindow ?? DEFAULTS.contextWindow;
+    // same precedence as mapModel: gateway/derived beats the file's old
+    // maxTokens (an obsolete 8192 is no longer pinned forever).
+    const maxTokens = m.maxCompletionTokens ?? ov.maxTokens ?? deriveMaxTokens(cw);
     const out: any = {
       id: entry.id,
-      contextWindow:
-        m.contextWindow ?? old?.contextWindow ?? ov.contextWindow ?? DEFAULTS.contextWindow,
-      maxTokens: (old ? old["maxTokens"] : undefined) ?? ov.maxTokens ?? DEFAULTS.maxTokens,
+      contextWindow: cw,
+      maxTokens,
       input: m.vision ? ["text", "image"] : ["text"],
       cost: old?.cost ?? {
         input: p?.input_per_mtok ?? 0,
