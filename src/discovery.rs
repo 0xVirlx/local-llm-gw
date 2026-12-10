@@ -496,7 +496,10 @@ mod tests {
         assert_eq!(models.len(), 1);
         let raw = &models[0].raw;
         assert_eq!(raw["reasoning"], serde_json::json!(false));
-        assert_eq!(raw["capabilities"]["function_calling"], serde_json::json!(true));
+        assert_eq!(
+            raw["capabilities"]["function_calling"],
+            serde_json::json!(true)
+        );
         assert_eq!(raw["capabilities"]["reasoning"], serde_json::json!(false));
     }
 }
