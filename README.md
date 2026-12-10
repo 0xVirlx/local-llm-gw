@@ -42,7 +42,9 @@ and a cold load can sit silent for minutes before the first token.
   without a prefix, which is what most AI tools expect.
 - **Per-model overrides** — `[backends.model_overrides."<model-id>"]` can set `display_name`,
   `context_length`, `max_completion_tokens`, `input_modalities`, `reasoning`, and
-  `reasoning_efforts`. Reasoning efforts are also surfaced as a `thinking.levels` hint.
+  `reasoning_efforts`. Reasoning efforts are also surfaced as a `thinking.levels` hint, and the
+  effective reasoning flag is mirrored into `capabilities.reasoning` (preserving upstream
+  capabilities such as `vision`).
 - **Transparent SSE streaming** — zero buffering, upstream status and content type preserved,
   `Cache-Control: no-cache` and `X-Accel-Buffering: no` added for event streams, and
   `stream_options.include_usage` injected automatically so token usage can be measured.
@@ -221,8 +223,8 @@ See [`config.example.toml`](config.example.toml) for a commented starting point.
 | `context_length` | Sets both `context_length` and `context_window`. |
 | `max_completion_tokens` | Advertised output cap. |
 | `input_modalities` | e.g. `["text"]`, `["text", "image"]`. |
-| `reasoning` | Whether the model thinks. |
-| `reasoning_efforts` | Effort levels; also emitted as `thinking.levels`, and implies `reasoning` when unset. |
+| `reasoning` | Whether the model thinks. Mirrored into `capabilities.reasoning`. |
+| `reasoning_efforts` | Effort levels; also emitted as `thinking.levels`, implies `reasoning` when unset, and mirrors into `capabilities.reasoning`. |
 
 ### `[loki]`
 
@@ -230,6 +232,25 @@ See [`config.example.toml`](config.example.toml) for a commented starting point.
 | --- | --- | --- |
 | `url` | required | Loki push endpoint, e.g. `http://127.0.0.1:3100/loki/api/v1/push`. Empty disables. |
 | `job` | `local-llm-gw` | Value of the Loki `job` stream label. |
+
+## Client integration: Pi coding agent
+
+[`integrations/pi/gateway-model-sync.ts`](integrations/pi/gateway-model-sync.ts) is a ready-to-use
+Pi extension that keeps Pi's custom providers in sync with the gateway so the model picker follows
+the live catalog without hand-editing `~/.pi/agent/models.json`:
+
+- Copy the file into `~/.pi/agent/extensions/`. On every Pi start it fetches `GET {baseUrl}/models`
+  for each provider declared in `models.json` with a `baseUrl` + `apiKey` — or for the default
+  gateway configured via the `LOCAL_LLM_GW_URL` / `LOCAL_LLM_GW_API_KEY` environment variables —
+  and re-registers the provider with the live model list.
+- The gateway is the source of truth for thinking: the `reasoning` top-level flag,
+  `reasoning_efforts` / `thinking.levels` and `capabilities.reasoning` emitted by
+  `model_overrides` are translated into Pi's `reasoning` flag and `thinkingLevelMap`;
+  `capabilities.vision` becomes `input: ["text", "image"]`.
+- When a gateway is unreachable the static `models.json` list is kept as fallback, and per-model
+  exceptions (e.g. `compat: { thinkingFormat: "qwen-chat-template" }` for llama.cpp models that
+  ignore `reasoning_effort`) are documented in the `OVERRIDES` map inside the file.
+- Debug: `PI_GW_SYNC_DEBUG=1` logs to `/tmp/pi-gw-sync.log`.
 
 ## Observability
 

@@ -247,6 +247,23 @@ pub fn parse_models_payload(backend: &BackendConfig, body: &Value) -> Vec<Discov
                     .entry("reasoning".to_string())
                     .or_insert(Value::Bool(!efforts.is_empty()));
             }
+            // Mirror the effective reasoning flag into `capabilities.reasoning`
+            // so consumers that read the capabilities object (Pi, Hermes) see it
+            // too. Upstream capabilities (vision, function_calling, ...) are
+            // preserved; a non-object `capabilities` is replaced.
+            if (ov.reasoning.is_some() || ov.reasoning_efforts.is_some())
+                && let Some(r) = normalized.get("reasoning").and_then(Value::as_bool)
+            {
+                let caps = normalized
+                    .entry("capabilities".to_string())
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if !caps.is_object() {
+                    *caps = Value::Object(Map::new());
+                }
+                if let Some(caps_obj) = caps.as_object_mut() {
+                    caps_obj.insert("reasoning".to_string(), Value::Bool(r));
+                }
+            }
         }
 
         out.push(DiscoveredModel {
@@ -360,5 +377,126 @@ mod tests {
         assert_eq!(models[0].raw["owned_by"], "local-llama");
         assert_eq!(models[0].raw["context_length"], 65536);
         assert_eq!(models[0].raw["status"]["value"], "loaded");
+    }
+
+    fn backend_with_overrides(overrides: HashMap<String, ModelOverride>) -> BackendConfig {
+        BackendConfig {
+            name: "be".to_string(),
+            base_url: "http://127.0.0.1:8080/v1".to_string(),
+            api_key: Some("local-dev".to_string()),
+            api_key_env: None,
+            enabled: true,
+            strip_prefix: true,
+            discovery_timeout_secs: 5,
+            extra_headers: HashMap::new(),
+            model_overrides: overrides,
+        }
+    }
+
+    #[test]
+    fn reasoning_efforts_override_merges_into_existing_capabilities() {
+        let backend = backend_with_overrides(HashMap::from([(
+            "m1".to_string(),
+            ModelOverride {
+                display_name: None,
+                context_length: None,
+                max_completion_tokens: None,
+                input_modalities: None,
+                reasoning: None,
+                reasoning_efforts: Some(vec![
+                    "none".to_string(),
+                    "low".to_string(),
+                    "medium".to_string(),
+                    "high".to_string(),
+                    "xhigh".to_string(),
+                ]),
+            },
+        )]));
+
+        let payload = serde_json::json!({
+            "data": [
+                {
+                    "id": "m1",
+                    "object": "model",
+                    "capabilities": { "vision": true }
+                }
+            ]
+        });
+
+        let models = parse_models_payload(&backend, &payload);
+        assert_eq!(models.len(), 1);
+        let raw = &models[0].raw;
+        assert_eq!(raw["reasoning"], serde_json::json!(true));
+        assert_eq!(
+            raw["reasoning_efforts"],
+            serde_json::json!(["none", "low", "medium", "high", "xhigh"])
+        );
+        assert_eq!(
+            raw["thinking"]["levels"],
+            serde_json::json!(["none", "low", "medium", "high", "xhigh"])
+        );
+        // upstream capabilities preserved, reasoning added
+        assert_eq!(raw["capabilities"]["vision"], serde_json::json!(true));
+        assert_eq!(raw["capabilities"]["reasoning"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn reasoning_override_creates_capabilities_when_absent() {
+        let backend = backend_with_overrides(HashMap::from([(
+            "m2".to_string(),
+            ModelOverride {
+                display_name: None,
+                context_length: None,
+                max_completion_tokens: None,
+                input_modalities: None,
+                reasoning: Some(true),
+                reasoning_efforts: None,
+            },
+        )]));
+
+        let payload = serde_json::json!({
+            "data": [ { "id": "m2", "object": "model" } ]
+        });
+
+        let models = parse_models_payload(&backend, &payload);
+        assert_eq!(models.len(), 1);
+        let raw = &models[0].raw;
+        assert_eq!(raw["reasoning"], serde_json::json!(true));
+        assert_eq!(
+            raw["capabilities"],
+            serde_json::json!({ "reasoning": true })
+        );
+    }
+
+    #[test]
+    fn reasoning_false_override_reflects_into_capabilities() {
+        let backend = backend_with_overrides(HashMap::from([(
+            "m3".to_string(),
+            ModelOverride {
+                display_name: None,
+                context_length: None,
+                max_completion_tokens: None,
+                input_modalities: None,
+                reasoning: Some(false),
+                reasoning_efforts: None,
+            },
+        )]));
+
+        let payload = serde_json::json!({
+            "data": [
+                {
+                    "id": "m3",
+                    "object": "model",
+                    "capabilities": { "function_calling": true }
+                }
+            ]
+        });
+
+        let models = parse_models_payload(&backend, &payload);
+        assert_eq!(models.len(), 1);
+        let raw = &models[0].raw;
+        assert_eq!(raw["reasoning"], serde_json::json!(false));
+        assert_eq!(raw["capabilities"]["function_calling"], serde_json::json!(true));
+        assert_eq!(raw["capabilities"]["reasoning"], serde_json::json!(false));
     }
 }

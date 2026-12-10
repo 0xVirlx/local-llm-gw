@@ -63,6 +63,12 @@ discovery_timeout_secs = 5
 
 # Per-model metadata overrides. Keys may be the upstream id or the
 # namespaced `<backend>/<id>`. Values here win over discovered metadata.
+#
+# The effective reasoning flag is emitted both top-level (`reasoning`,
+# `reasoning_efforts`, `thinking.levels`) and inside the model's `capabilities`
+# object (`capabilities.reasoning`), preserving upstream keys such as `vision`
+# and `function_calling`. Only declare `reasoning_efforts` when the serving
+# engine actually honors the OpenAI `reasoning_effort` field; llama.cpp ignores it.
 [backends.model_overrides."llama-3.3-70b-instruct"]
 display_name = "Llama 3.3 70B Instruct"
 context_length = 131072
